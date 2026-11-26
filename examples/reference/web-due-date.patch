@@ -1,0 +1,145 @@
+diff --git a/index.html b/index.html
+index d94dff3..83b3dca 100644
+--- a/index.html
++++ b/index.html
+@@ -15,6 +15,7 @@
+     li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #e5e8eb; }
+     li span { flex: 1; }
+     li.done span { text-decoration: line-through; color: #66717e; }
++    button.ghost.late { color: #c2410c; }  /* 4회차 — 마감이 지난 할 일 */
+     #error { color: #f04452; min-height: 1.2em; }
+   </style>
+ </head>
+@@ -23,6 +24,7 @@
+ 
+   <form id="new-form">
+     <input id="new-title" type="text" placeholder="할 일을 입력하세요" autocomplete="off" />
++    <input id="new-due" type="date" aria-label="마감일" />
+     <button type="submit">등록</button>
+   </form>
+   <p id="error"></p>
+diff --git a/js/api.js b/js/api.js
+index 39cec27..1aafcfc 100644
+--- a/js/api.js
++++ b/js/api.js
+@@ -24,12 +24,13 @@ export async function listTodos() {
+   return check(res, "GET /todos");
+ }
+ 
+-// ① 등록 — POST /todos, 본문 {"title": title}
+-export async function createTodo(title) {
++// ① 등록 — POST /todos, 본문 {"title": title} — 마감일이 있으면 {"title", "due_date": "YYYY-MM-DD"}
++export async function createTodo(title, dueDate) {
++  const body = dueDate ? { title, due_date: dueDate } : { title };
+   const res = await fetch(`${API_BASE}/todos`, {
+     method: "POST",
+     headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify({ title }),
++    body: JSON.stringify(body),
+   });
+   return check(res, "POST /todos");
+ }
+@@ -54,6 +55,16 @@ export async function setCompleted(id, completed) {
+   return check(res, `PATCH /todos/${id}`);
+ }
+ 
++// ⑤ 마감일 변경 — PATCH /todos/{id}, 본문 {"due_date": "YYYY-MM-DD"}  (4회차)
++export async function updateDueDate(id, dueDate) {
++  const res = await fetch(`${API_BASE}/todos/${id}`, {
++    method: "PATCH",
++    headers: { "Content-Type": "application/json" },
++    body: JSON.stringify({ due_date: dueDate }),
++  });
++  return check(res, `PATCH /todos/${id}`);
++}
++
+ // ④ 삭제 — DELETE /todos/{id}, 본문 없음
+ export async function deleteTodo(id) {
+   const res = await fetch(`${API_BASE}/todos/${id}`, { method: "DELETE" });
+diff --git a/js/app.js b/js/app.js
+index 48708a7..e5e2e7d 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -2,7 +2,7 @@
+ //
+ // 이 파일은 서버 주소도 fetch도 모릅니다. «등록해 줘 · 지워 줘»를 api.js에 부탁할 뿐입니다.
+ 
+-import { createTodo, deleteTodo, listTodos, setCompleted, updateTitle } from "./api.js";
++import { createTodo, deleteTodo, listTodos, setCompleted, updateDueDate, updateTitle } from "./api.js";
+ 
+ const list = document.getElementById("list");
+ const errorBox = document.getElementById("error");
+@@ -21,6 +21,18 @@ function render(todos) {
+     const title = document.createElement("span");
+     title.textContent = todo.title;
+ 
++    // 4회차 — 마감일 (없으면 «마감 없음»). 오늘보다 앞이고 아직 안 끝났으면 «지남»
++    const due = document.createElement("button");
++    due.className = "ghost due";
++    const today = new Date().toISOString().slice(0, 10);
++    const late = todo.due_date && todo.due_date < today && !todo.completed;
++    due.textContent = todo.due_date ? `마감 ${todo.due_date}${late ? " · 지남" : ""}` : "마감 없음";
++    if (late) due.classList.add("late");
++    due.onclick = () => {
++      const next = prompt("마감일 (YYYY-MM-DD)", todo.due_date || today);
++      if (next) run(() => updateDueDate(todo.id, next));
++    };
++
+     const edit = document.createElement("button");
+     edit.className = "ghost";
+     edit.textContent = "수정";
+@@ -34,7 +46,7 @@ function render(todos) {
+     del.textContent = "삭제";
+     del.onclick = () => run(() => deleteTodo(todo.id));
+ 
+-    li.append(box, title, edit, del);
++    li.append(box, title, due, edit, del);
+     list.append(li);
+   }
+ }
+@@ -57,9 +69,11 @@ async function run(action) {
+ document.getElementById("new-form").onsubmit = (e) => {
+   e.preventDefault();
+   const input = document.getElementById("new-title");
++  const dueInput = document.getElementById("new-due");
+   run(async () => {
+-    await createTodo(input.value);
++    await createTodo(input.value, dueInput.value || undefined);
+     input.value = "";
++    dueInput.value = "";
+   });
+ };
+ 
+diff --git a/tests/api.test.js b/tests/api.test.js
+index fd1f674..bd064ff 100644
+--- a/tests/api.test.js
++++ b/tests/api.test.js
+@@ -6,7 +6,7 @@ import { test, beforeEach } from "node:test";
+ import assert from "node:assert/strict";
+ 
+ import { API_BASE } from "../js/config.js";
+-import { createTodo, deleteTodo, listTodos, setCompleted, updateTitle } from "../js/api.js";
++import { createTodo, deleteTodo, listTodos, setCompleted, updateDueDate, updateTitle } from "../js/api.js";
+ 
+ let calls = [];
+ let nextStatus = null; // 다음 응답의 상태 코드를 바꾸고 싶을 때
+@@ -67,6 +67,19 @@ test("삭제 — DELETE /todos/{id}, 본문 없음", async () => {
+   assert.equal(last().body, undefined);
+ });
+ 
++test("등록 + 마감일 — 본문 {title, due_date}", async () => {
++  await createTodo("공부하기", "2026-12-31");
++  assert.deepEqual(sentJson(), { title: "공부하기", due_date: "2026-12-31" });
++});
++
++test("마감일 변경 — PATCH /todos/{id}, 본문 {due_date}", async () => {
++  await updateDueDate(3, "2026-12-31");
++  assert.equal(last().method, "PATCH");
++  assert.equal(last().url, `${API_BASE}/todos/3`);
++  assert.ok(isJson(), "Content-Type: application/json 헤더가 없다");
++  assert.deepEqual(sentJson(), { due_date: "2026-12-31" });
++});
++
+ test("실패 응답(400)은 오류로 던져 화면에 보이게 한다", async () => {
+   nextStatus = 400;
+   await assert.rejects(createTodo("   "), /400/);

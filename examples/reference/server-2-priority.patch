@@ -1,0 +1,133 @@
+diff --git a/app/models/todo.py b/app/models/todo.py
+index 403ad0e..3ab77e4 100644
+--- a/app/models/todo.py
++++ b/app/models/todo.py
+@@ -18,3 +18,5 @@ class Todo(Base):
+     # 4회차 — 열을 더하면 이미 있는 DB에는 저절로 생기지 않는다(create_all은 없는 테이블만 만든다).
+     # Supabase: ALTER TABLE todo ADD COLUMN due_date DATE;
+     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
++    # Supabase: ALTER TABLE todo ADD COLUMN priority VARCHAR(10) NOT NULL DEFAULT 'normal';
++    priority: Mapped[str] = mapped_column(String(10), default="normal", server_default="normal")
+diff --git a/app/routers/todo.py b/app/routers/todo.py
+index 6526036..e8a4707 100644
+--- a/app/routers/todo.py
++++ b/app/routers/todo.py
+@@ -32,7 +32,7 @@ def list_todos(service: TodoService = Depends(get_service)):
+ @router.post("", status_code=201, response_model=TodoResponse)
+ def create_todo(body: TodoCreate, service: TodoService = Depends(get_service)):
+     try:
+-        return service.create_todo(body.title, due_date=body.due_date)
++        return service.create_todo(body.title, due_date=body.due_date, priority=body.priority)
+     except InvalidTitleError:
+         raise HTTPException(status_code=400, detail="제목을 입력하세요")
+     except InvalidDueDateError:
+@@ -42,7 +42,9 @@ def create_todo(body: TodoCreate, service: TodoService = Depends(get_service)):
+ @router.patch("/{todo_id}", response_model=TodoResponse)
+ def update_todo(todo_id: int, body: TodoUpdate, service: TodoService = Depends(get_service)):
+     try:
+-        return service.update_todo(todo_id, title=body.title, completed=body.completed, due_date=body.due_date)
++        return service.update_todo(
++            todo_id, title=body.title, completed=body.completed, due_date=body.due_date, priority=body.priority
++        )
+     except TodoNotFoundError:
+         raise HTTPException(status_code=404, detail="없는 TODO입니다")
+     except InvalidTitleError:
+diff --git a/app/schemas/todo.py b/app/schemas/todo.py
+index b3d8f22..68c1cc2 100644
+--- a/app/schemas/todo.py
++++ b/app/schemas/todo.py
+@@ -6,18 +6,24 @@ DB 모델(models/todo.py)과 따로 두는 이유: DB 테이블이 바뀌어도
+ 
+ from datetime import date
+ 
++from typing import Literal
++
+ from pydantic import BaseModel, ConfigDict
+ 
++Priority = Literal["low", "normal", "high"]  # 이 셋 말고는 422
++
+ 
+ class TodoCreate(BaseModel):
+     title: str
+     due_date: date | None = None  # "2026-12-31" — 없으면 마감일 없음
++    priority: Priority = "normal"
+ 
+ 
+ class TodoUpdate(BaseModel):
+     title: str | None = None
+     completed: bool | None = None
+     due_date: date | None = None  # 보내면 바꾼다 (지우기는 이번 Issue 범위 밖)
++    priority: Priority | None = None
+ 
+ 
+ class TodoResponse(BaseModel):
+@@ -29,3 +35,4 @@ class TodoResponse(BaseModel):
+     completed: bool
+     created_at: str
+     due_date: date | None
++    priority: str
+diff --git a/app/services/todo_service.py b/app/services/todo_service.py
+index feeaf20..075e1b8 100644
+--- a/app/services/todo_service.py
++++ b/app/services/todo_service.py
+@@ -35,12 +35,19 @@ class TodoService:
+         """예시 · 목록 — 규칙이 없으니 Repository에 그대로 맡긴다."""
+         return self.repository.find_all()
+ 
+-    def create_todo(self, title: str, due_date: date | None = None) -> Todo:
+-        todo = Todo(title=self._clean_title(title), completed=False, created_at=now(), due_date=self._check_due(due_date))
++    def create_todo(self, title: str, due_date: date | None = None, priority: str = "normal") -> Todo:
++        todo = Todo(
++            title=self._clean_title(title), completed=False, created_at=now(), due_date=self._check_due(due_date), priority=priority
++        )
+         return self.repository.save(todo)
+ 
+     def update_todo(
+-        self, todo_id: int, title: str | None = None, completed: bool | None = None, due_date: date | None = None
++        self,
++        todo_id: int,
++        title: str | None = None,
++        completed: bool | None = None,
++        due_date: date | None = None,
++        priority: str | None = None,
+     ) -> Todo:
+         todo = self._get(todo_id)
+         if title is not None:
+@@ -49,6 +56,8 @@ class TodoService:
+             todo.completed = completed
+         if due_date is not None:
+             todo.due_date = self._check_due(due_date)
++        if priority is not None:
++            todo.priority = priority
+         return self.repository.save(todo)
+ 
+     def delete_todo(self, todo_id: int) -> None:
+diff --git a/tests/test_priority.py b/tests/test_priority.py
+new file mode 100644
+index 0000000..0504cc9
+--- /dev/null
++++ b/tests/test_priority.py
+@@ -0,0 +1,23 @@
++"""4회차 Issue «우선순위(priority) 추가» — Skill을 적용해 만든 기능의 API 계약."""
++
++
++def test_default_priority_is_normal(client):
++    assert client.post("/todos", json={"title": "공부하기"}).json()["priority"] == "normal"
++
++
++def test_create_with_priority(client):
++    res = client.post("/todos", json={"title": "공부하기", "priority": "high"})
++    assert res.status_code == 201
++    assert res.json()["priority"] == "high"
++
++
++def test_unknown_priority_is_422(client):
++    assert client.post("/todos", json={"title": "공부하기", "priority": "urgent"}).status_code == 422
++
++
++def test_patch_priority(client):
++    todo_id = client.post("/todos", json={"title": "공부하기"}).json()["id"]
++    res = client.patch(f"/todos/{todo_id}", json={"priority": "low"})
++    assert res.status_code == 200
++    assert res.json()["priority"] == "low"
++    assert res.json()["title"] == "공부하기"  # 보낸 값만 바뀐다

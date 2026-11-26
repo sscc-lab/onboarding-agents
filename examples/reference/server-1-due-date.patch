@@ -1,0 +1,205 @@
+diff --git a/app/models/todo.py b/app/models/todo.py
+index 83a96ab..403ad0e 100644
+--- a/app/models/todo.py
++++ b/app/models/todo.py
+@@ -1,6 +1,8 @@
+ """DB 모델 — 테이블 todo 하나 = 클래스 Todo 하나 (2회차 main.py에서 그대로 옮겼다)."""
+ 
+-from sqlalchemy import String
++from datetime import date
++
++from sqlalchemy import Date, String
+ from sqlalchemy.orm import Mapped, mapped_column
+ 
+ from app.database import Base
+@@ -13,3 +15,6 @@ class Todo(Base):
+     title: Mapped[str] = mapped_column(String(200))
+     completed: Mapped[bool] = mapped_column(default=False)
+     created_at: Mapped[str] = mapped_column(String(32))
++    # 4회차 — 열을 더하면 이미 있는 DB에는 저절로 생기지 않는다(create_all은 없는 테이블만 만든다).
++    # Supabase: ALTER TABLE todo ADD COLUMN due_date DATE;
++    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+diff --git a/app/routers/todo.py b/app/routers/todo.py
+index dec83b2..6526036 100644
+--- a/app/routers/todo.py
++++ b/app/routers/todo.py
+@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
+ from app.database import get_session
+ from app.repositories.todo_repository import TodoRepository
+ from app.schemas.todo import TodoCreate, TodoResponse, TodoUpdate
+-from app.services.todo_service import InvalidTitleError, TodoNotFoundError, TodoService
++from app.services.todo_service import InvalidDueDateError, InvalidTitleError, TodoNotFoundError, TodoService
+ 
+ router = APIRouter(prefix="/todos", tags=["todos"])
+ 
+@@ -32,19 +32,23 @@ def list_todos(service: TodoService = Depends(get_service)):
+ @router.post("", status_code=201, response_model=TodoResponse)
+ def create_todo(body: TodoCreate, service: TodoService = Depends(get_service)):
+     try:
+-        return service.create_todo(body.title)
++        return service.create_todo(body.title, due_date=body.due_date)
+     except InvalidTitleError:
+         raise HTTPException(status_code=400, detail="제목을 입력하세요")
++    except InvalidDueDateError:
++        raise HTTPException(status_code=400, detail="마감일은 오늘이거나 그 뒤여야 합니다")
+ 
+ 
+ @router.patch("/{todo_id}", response_model=TodoResponse)
+ def update_todo(todo_id: int, body: TodoUpdate, service: TodoService = Depends(get_service)):
+     try:
+-        return service.update_todo(todo_id, title=body.title, completed=body.completed)
++        return service.update_todo(todo_id, title=body.title, completed=body.completed, due_date=body.due_date)
+     except TodoNotFoundError:
+         raise HTTPException(status_code=404, detail="없는 TODO입니다")
+     except InvalidTitleError:
+         raise HTTPException(status_code=400, detail="제목을 입력하세요")
++    except InvalidDueDateError:
++        raise HTTPException(status_code=400, detail="마감일은 오늘이거나 그 뒤여야 합니다")
+ 
+ 
+ @router.delete("/{todo_id}", status_code=204)
+diff --git a/app/schemas/todo.py b/app/schemas/todo.py
+index 1e9fd49..b3d8f22 100644
+--- a/app/schemas/todo.py
++++ b/app/schemas/todo.py
+@@ -4,16 +4,20 @@ DB 모델(models/todo.py)과 따로 두는 이유: DB 테이블이 바뀌어도
+ 그대로 지킬 수 있어야 하기 때문입니다.
+ """
+ 
++from datetime import date
++
+ from pydantic import BaseModel, ConfigDict
+ 
+ 
+ class TodoCreate(BaseModel):
+     title: str
++    due_date: date | None = None  # "2026-12-31" — 없으면 마감일 없음
+ 
+ 
+ class TodoUpdate(BaseModel):
+     title: str | None = None
+     completed: bool | None = None
++    due_date: date | None = None  # 보내면 바꾼다 (지우기는 이번 Issue 범위 밖)
+ 
+ 
+ class TodoResponse(BaseModel):
+@@ -24,3 +28,4 @@ class TodoResponse(BaseModel):
+     title: str
+     completed: bool
+     created_at: str
++    due_date: date | None
+diff --git a/app/services/todo_service.py b/app/services/todo_service.py
+index 35c96b0..feeaf20 100644
+--- a/app/services/todo_service.py
++++ b/app/services/todo_service.py
+@@ -5,7 +5,7 @@ Service는 HTTP를 모릅니다 — 상태 코드(400 · 404) 대신 이 파일
+ 그것을 상태 코드로 바꾸는 일은 Router가 합니다. 그래서 Service는 HTTP 없이도 시험할 수 있습니다.
+ """
+ 
+-from datetime import datetime
++from datetime import date, datetime
+ 
+ from app.models.todo import Todo
+ from app.repositories.todo_repository import TodoRepository
+@@ -19,6 +19,10 @@ class InvalidTitleError(Exception):
+     """제목이 비어 있다."""
+ 
+ 
++class InvalidDueDateError(Exception):
++    """마감일이 오늘보다 앞이다."""
++
++
+ def now() -> str:
+     return datetime.now().isoformat(timespec="seconds")
+ 
+@@ -31,16 +35,20 @@ class TodoService:
+         """예시 · 목록 — 규칙이 없으니 Repository에 그대로 맡긴다."""
+         return self.repository.find_all()
+ 
+-    def create_todo(self, title: str) -> Todo:
+-        todo = Todo(title=self._clean_title(title), completed=False, created_at=now())
++    def create_todo(self, title: str, due_date: date | None = None) -> Todo:
++        todo = Todo(title=self._clean_title(title), completed=False, created_at=now(), due_date=self._check_due(due_date))
+         return self.repository.save(todo)
+ 
+-    def update_todo(self, todo_id: int, title: str | None = None, completed: bool | None = None) -> Todo:
++    def update_todo(
++        self, todo_id: int, title: str | None = None, completed: bool | None = None, due_date: date | None = None
++    ) -> Todo:
+         todo = self._get(todo_id)
+         if title is not None:
+             todo.title = self._clean_title(title)
+         if completed is not None:
+             todo.completed = completed
++        if due_date is not None:
++            todo.due_date = self._check_due(due_date)
+         return self.repository.save(todo)
+ 
+     def delete_todo(self, todo_id: int) -> None:
+@@ -52,6 +60,13 @@ class TodoService:
+             raise TodoNotFoundError(todo_id)
+         return todo
+ 
++    @staticmethod
++    def _check_due(due_date: date | None) -> date | None:
++        """규칙: 마감일은 오늘이거나 그 뒤여야 한다 (없어도 된다)."""
++        if due_date is not None and due_date < date.today():
++            raise InvalidDueDateError()
++        return due_date
++
+     @staticmethod
+     def _clean_title(title: str) -> str:
+         cleaned = title.strip()
+diff --git a/tests/test_due_date.py b/tests/test_due_date.py
+new file mode 100644
+index 0000000..05a6799
+--- /dev/null
++++ b/tests/test_due_date.py
+@@ -0,0 +1,47 @@
++"""4회차 Issue «마감일(due_date) 추가» — API 계약과 규칙."""
++
++from datetime import date, timedelta
++
++import pytest
++
++from app.services.todo_service import InvalidDueDateError, TodoService
++from tests.test_todo_service import FakeRepository
++
++TOMORROW = (date.today() + timedelta(days=1)).isoformat()
++YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
++
++
++def test_create_without_due_date_is_null(client):
++    res = client.post("/todos", json={"title": "공부하기"})
++    assert res.status_code == 201
++    assert res.json()["due_date"] is None
++
++
++def test_create_with_due_date(client):
++    res = client.post("/todos", json={"title": "공부하기", "due_date": TOMORROW})
++    assert res.status_code == 201
++    assert res.json()["due_date"] == TOMORROW
++    assert client.get("/todos").json()[0]["due_date"] == TOMORROW
++
++
++def test_create_with_past_due_date_is_400(client):
++    assert client.post("/todos", json={"title": "공부하기", "due_date": YESTERDAY}).status_code == 400
++
++
++def test_bad_date_format_is_422(client):
++    assert client.post("/todos", json={"title": "공부하기", "due_date": "내일"}).status_code == 422
++
++
++def test_patch_due_date(client):
++    todo_id = client.post("/todos", json={"title": "공부하기"}).json()["id"]
++    res = client.patch(f"/todos/{todo_id}", json={"due_date": TOMORROW})
++    assert res.status_code == 200
++    assert res.json()["due_date"] == TOMORROW
++    assert client.patch(f"/todos/{todo_id}", json={"due_date": YESTERDAY}).status_code == 400
++
++
++def test_today_is_allowed_in_service():
++    service = TodoService(FakeRepository())
++    assert service.create_todo("공부하기", due_date=date.today()).due_date == date.today()
++    with pytest.raises(InvalidDueDateError):
++        service.create_todo("공부하기", due_date=date.today() - timedelta(days=1))
