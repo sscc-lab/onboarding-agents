@@ -30,10 +30,11 @@ AI에게 «우리 프로젝트의 규칙과 일하는 순서»를 알려 주고,
 | **GitHub Copilot Free** — VS Code agent mode · Copilot CLI | 된다 (월 한도) — **권장** | 읽는다 | `.agents/skills/` |
 | Antigravity CLI (Gemini CLI의 후속) | 무료 등급 (주간 한도) | 읽는다 | `.agents/skills/` |
 | Codex | ChatGPT Free에 포함 (CLI 포함 여부는 문서에 없음) | 읽는다 | `.agents/skills/` |
-| Claude Code | **없다** — Pro 이상 | `CLAUDE.md`가 없을 때 읽는다 | `.claude/skills/` (이것만 읽는다) |
+| Claude Code | **없다** — 유료 계정 | `CLAUDE.md`가 없을 때 읽는다 | `.claude/skills/` (이것만 읽는다) |
 
 - Gemini CLI는 2026-06-18부터 무료 개인 계정의 요청을 받지 않습니다 — Antigravity CLI를 씁니다.
 - Copilot Student는 2026-04부터 신규 활성화가 멈춰 있다는 GitHub 공지가 있습니다. Copilot **Free**는 가입할 수 있습니다.
+- Copilot Free에서 Skill이 꺼내지지 않으면(이름을 불러도) 심화는 Antigravity CLI로 바꿔서 합니다 — 무료 플랜의 Skill 지원 범위는 수업 전에 직접 확인합니다.
 - Claude Code를 쓰면 Skill을 `.claude/skills/`에 둡니다. 이미 `CLAUDE.md`를 두었다면 그 첫 줄에 `@AGENTS.md`를 적어 가져옵니다.
 
 **AI에게 주지 않는 것** — DB 주소 · 비밀번호 · Deploy Hook 같은 비밀 값, `.env` 내용. 명령 실행을 허락할 때는 무슨 명령인지 읽고 누릅니다.
